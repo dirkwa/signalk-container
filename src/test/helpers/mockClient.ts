@@ -248,6 +248,12 @@ export function makeMockClient(spec: MockClientSpec = {}): ContainerClient {
           ),
     version: () => Promise.resolve(spec.version ?? { Version: "5.4.2" }),
     info: () => Promise.resolve(spec.info ?? {}),
+    // An open stream that never delivers, like podman's for a filter no
+    // event matches. The opts land under the `getEvents` calls key.
+    getEvents: (opts?: unknown) => {
+      record(spec, "getEvents", opts);
+      return Promise.resolve(new PassThrough());
+    },
     modem: {
       followProgress: (
         _stream: NodeJS.ReadableStream,

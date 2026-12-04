@@ -47,6 +47,11 @@ export interface ContainerClient {
   pruneImages(opts?: object): Promise<Docker.PruneImagesInfo>;
   version(): Promise<Docker.DockerVersion>;
   info(opts?: { abortSignal?: AbortSignal }): Promise<unknown>;
+  /** The live event stream; `ApiKeepalive` holds one open on podman. */
+  getEvents(opts?: {
+    filters?: Record<string, string[]>;
+    abortSignal?: AbortSignal;
+  }): Promise<NodeJS.ReadableStream>;
   /** docker-modem; typed `any` upstream. Used for followProgress + demuxStream. */
   modem: {
     followProgress(

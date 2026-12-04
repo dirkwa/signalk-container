@@ -151,6 +151,7 @@ import {
   normalizeKeepImageVersions,
 } from "./configNormalize.js";
 import { PruneScheduler, FilePruneStateStore } from "./pruneScheduler.js";
+import { ApiKeepalive, KEEPALIVE_EVENTS_FILTER } from "./apiKeepalive.js";
 import {
   generateSetupSnippet,
   imageRunsAsUser,
@@ -403,6 +404,8 @@ export default (app: App) => {
   // the first ensureRunning and cleared in stop().
   let restartPollTimer: NodeJS.Timeout | null = null;
   let orphanCheckTimer: NodeJS.Timeout | null = null;
+  // Holds a podman API service up from runtime detection to stop().
+  let apiKeepalive: ApiKeepalive | null = null;
   // Unprefixed container name → id of its uninstalled owner, for the
   // containers checkOrphans() stopped. Read by listContainers().
   const orphanOwners = new Map<string, string>();
@@ -3050,6 +3053,10 @@ export default (app: App) => {
         clearTimeout(detectRetryTimer);
         detectRetryTimer = null;
       }
+      // A start without a stop must not leave the previous run's stream
+      // open: this run may detect Docker, or nothing, and never replace it.
+      apiKeepalive?.stop();
+      apiKeepalive = null;
       // Fresh whenReady() promise per start — see comment by the declaration
       // above. Settle the outgoing one first: a consumer that already awaited
       // the previous promise still holds it, and overwriting the resolver
@@ -3348,6 +3355,25 @@ export default (app: App) => {
             `, containerized=${containerized}`,
         );
 
+        if (detected.runtime === "podman") {
+          // Before the doctor below, which is the first of the polls the
+          // keepalive is there for.
+          const client = getClient();
+          apiKeepalive = new ApiKeepalive({
+            open: (signal) =>
+              client.getEvents({
+                filters: KEEPALIVE_EVENTS_FILTER,
+                abortSignal: signal,
+              }),
+            now: () => Date.now(),
+            // Unref'd: a pending reopen must never hold the process open.
+            setTimer: (fn, delayMs) => setTimeout(fn, delayMs).unref(),
+            clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
+            debug: (msg) => app.debug(msg),
+          });
+          apiKeepalive.start();
+        }
+
         const statusPrefix = containerized ? "(in-container) " : "";
         app.setPluginStatus(
           `${statusPrefix}${detected.runtime} ${detected.version}${detected.isPodmanDockerShim ? " (podman shim)" : ""}`,
@@ -3458,6 +3484,8 @@ export default (app: App) => {
         pruneScheduler.stop();
         pruneScheduler = null;
       }
+      apiKeepalive?.stop();
+      apiKeepalive = null;
       if (orphanCheckTimer) {
         clearTimeout(orphanCheckTimer);
         orphanCheckTimer = null;
