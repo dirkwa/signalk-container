@@ -122,7 +122,7 @@ import { runJob, cleanupOrphanedJobs } from "./jobs.js";
 import type { ProbeCacheEntry } from "./devices.js";
 import {
   probeHostDevice,
-  probeJobOutput,
+  probeAcrossImages,
   PROBE_MOUNT,
   PROBE_GROUP_MOUNT,
   cachedProbe,
@@ -2253,50 +2253,48 @@ export default (app: App) => {
             // Try each in turn: the command needs a POSIX `sh` with `stat`, and a
             // distroless or scratch image has neither. One bad candidate costs a
             // cheap failed container, not a wrong answer.
-            for (const image of images) {
-              const result = await runJob(runtime, {
-                image,
-                entrypoint: ["sh", "-c"],
-                // Node names with their gids, then the HOST's group file.
-                //
-                // The host's, not the probe image's: the gids on those nodes are
-                // the host's, and a probe image will not have the same ones. An
-                // Alpine probe has no gid 44 at all, so reading its own
-                // /etc/group turned `video` into the bare number "44".
-                command: [
-                  // The mount is either the device node itself or a directory of
-                  // them; handle both, as the local path does.
+            return probeAcrossImages(
+              images,
+              hostPath,
+              (image) =>
+                runJob(runtime, {
+                  image,
+                  entrypoint: ["sh", "-c"],
+                  // Node names with their gids, then the HOST's group file.
                   //
-                  // Nothing caller-supplied is interpolated here: the command
-                  // names only the two constant mount points. A node mount reports
-                  // the literal marker below, and the caller substitutes the real
-                  // device name — putting the path in the shell string instead
-                  // would let a device path containing quotes break out of it.
-                  // A symlink (the /dev/serial/by-id entries) points outside
-                  // the mount, so it is reported by name; parseProbeOutput
-                  // keeps those only for the link directories.
-                  `if [ -c ${PROBE_MOUNT} ]; then echo "N ${PROBE_SELF_MARKER} $(stat -c %g ${PROBE_MOUNT})"; ` +
-                    `else for f in ${PROBE_MOUNT}/*; do if [ -c "$f" ]; then echo "N $(basename "$f") $(stat -c %g "$f")"; ` +
-                    `elif [ -L "$f" ]; then echo "L $(basename "$f")"; fi; done; fi; ` +
-                    `echo "---"; cat ${PROBE_GROUP_MOUNT} 2>/dev/null || true`,
-                ],
-                inputs: {
-                  [PROBE_MOUNT]: hostPath,
-                  [PROBE_GROUP_MOUNT]: "/etc/group",
-                },
-                label: "probe-host-device",
-                // Bounded: listing a handful of device nodes takes milliseconds,
-                // so anything slower is a wedged container, and a device check
-                // must never hang the plugin that asked.
-                signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-              });
-              const output = probeJobOutput(result, hostPath);
-              if (output) return output;
-              app.debug(
-                `probeHostDevice: probe with ${image} failed: ${result.error ?? "unknown"}`,
-              );
-            }
-            return null;
+                  // The host's, not the probe image's: the gids on those nodes are
+                  // the host's, and a probe image will not have the same ones. An
+                  // Alpine probe has no gid 44 at all, so reading its own
+                  // /etc/group turned `video` into the bare number "44".
+                  command: [
+                    // The mount is either the device node itself or a directory of
+                    // them; handle both, as the local path does.
+                    //
+                    // Nothing caller-supplied is interpolated here: the command
+                    // names only the two constant mount points. A node mount reports
+                    // the literal marker below, and the caller substitutes the real
+                    // device name — putting the path in the shell string instead
+                    // would let a device path containing quotes break out of it.
+                    // A symlink (the /dev/serial/by-id entries) points outside
+                    // the mount, so it is reported by name; parseProbeOutput
+                    // keeps those only for the link directories.
+                    `if [ -c ${PROBE_MOUNT} ]; then echo "N ${PROBE_SELF_MARKER} $(stat -c %g ${PROBE_MOUNT})"; ` +
+                      `else for f in ${PROBE_MOUNT}/*; do if [ -c "$f" ]; then echo "N $(basename "$f") $(stat -c %g "$f")"; ` +
+                      `elif [ -L "$f" ]; then echo "L $(basename "$f")"; fi; done; fi; ` +
+                      `echo "---"; cat ${PROBE_GROUP_MOUNT} 2>/dev/null || true`,
+                  ],
+                  inputs: {
+                    [PROBE_MOUNT]: hostPath,
+                    [PROBE_GROUP_MOUNT]: "/etc/group",
+                  },
+                  label: "probe-host-device",
+                  // Bounded: listing a handful of device nodes takes milliseconds,
+                  // so anything slower is a wedged container, and a device check
+                  // must never hang the plugin that asked.
+                  signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+                }),
+              app.debug,
+            );
           },
         }),
       );

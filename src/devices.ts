@@ -1216,8 +1216,35 @@ export function isMissingProbeSource(
 ): boolean {
   if (error === undefined) return false;
   if (!/no such file or directory|does not exist/i.test(error)) return false;
-  const escaped = hostPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[\\s"'])${escaped}(?=$|[\\s"':,])`).test(error);
+  return new RegExp(
+    `(?:^|[\\s"'])${escapeRegExp(hostPath)}(?=$|[\\s"':,])`,
+  ).test(error);
+}
+
+/**
+ * Whether a failed probe job failed because the runtime could not make the
+ * bind source for `hostPath`. Podman's compat create makes a bind source it
+ * cannot find, as Docker does for `Binds`, and fails the create when it
+ * cannot: `making volume mountpoint for volume <path>: mkdir <path>:
+ * permission denied` for a rootless user under the root-owned
+ * `/dev/serial/by-id`.
+ *
+ * That is not proof of absence: a path below a directory the user cannot
+ * search fails the same way. It does say that the failure is the path's and
+ * not the image's, so every other probe image would fail the same way.
+ */
+export function isUnmountableProbeSource(
+  error: string | undefined,
+  hostPath: string,
+): boolean {
+  if (error === undefined) return false;
+  return new RegExp(
+    `making volume mountpoint for volume ${escapeRegExp(hostPath)}:`,
+  ).test(error);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -1236,6 +1263,35 @@ export function probeJobOutput(
   }
   const parsed = parseProbeOutput(result.log.join("\n"), hostPath);
   return { ...parsed, nodes: nameSelfMountedNodes(parsed.nodes, hostPath) };
+}
+
+/**
+ * Run the probe with each candidate image until one answers.
+ *
+ * A later image is worth trying when the job failed for a reason of the
+ * image's own, such as no `sh`. It is not when the path could not be mounted:
+ * every image fails the same way, and a containerized Signal K polling one
+ * unplugged dongle would start a failing container per local image on every
+ * poll. The answer then is unknown, after one job.
+ */
+export async function probeAcrossImages(
+  images: readonly string[],
+  hostPath: string,
+  run: (
+    image: string,
+  ) => Promise<Pick<ContainerJobResult, "status" | "error" | "log">>,
+  debug: (msg: string) => void,
+): Promise<ProbeOutput | null> {
+  for (const image of images) {
+    const result = await run(image);
+    const output = probeJobOutput(result, hostPath);
+    if (output) return output;
+    debug(
+      `probeHostDevice: probe with ${image} failed: ${result.error ?? "unknown"}`,
+    );
+    if (isUnmountableProbeSource(result.error, hostPath)) return null;
+  }
+  return null;
 }
 
 /** One cached probe, keyed by path. Holds the in-flight promise, not a result. */

@@ -4,6 +4,8 @@ import {
   parseGroupNames,
   parseProbeOutput,
   isMissingProbeSource,
+  isUnmountableProbeSource,
+  probeAcrossImages,
   probeJobOutput,
   probeHostDevice,
   PROBE_SELF_MARKER,
@@ -1225,5 +1227,96 @@ describe("probeHostDevice with a failed probe job", () => {
         Promise.resolve(failingWith("exec: sh: not found")(p)),
     });
     assert.equal(result, null);
+  });
+});
+
+describe("a probe path podman cannot mount", () => {
+  const link = "/dev/serial/by-id/usb-Itead_Sonoff_Zigbee-if00-port0";
+  // Measured on rootless podman 5.4.2: its compat create tries to make the
+  // missing bind source under the root-owned /dev/serial/by-id, and cannot.
+  const unmountable = (p: string) =>
+    `(HTTP code 500) server error - make cli opts(): making volume mountpoint for volume ${p}: mkdir ${p}: permission denied `;
+
+  it("is recognised as the path's failure", () => {
+    assert.equal(isUnmountableProbeSource(unmountable(link), link), true);
+  });
+
+  // The same text comes from a path below a directory the user cannot
+  // search, so it says unreachable, not absent.
+  it("is not read as an absence", () => {
+    assert.equal(isMissingProbeSource(unmountable(link), link), false);
+  });
+
+  it("is not the probed path's when another mount failed", () => {
+    assert.equal(
+      isUnmountableProbeSource(unmountable("/etc/group"), "/etc"),
+      false,
+    );
+    assert.equal(isUnmountableProbeSource("exec: sh: not found", link), false);
+    assert.equal(isUnmountableProbeSource(undefined, link), false);
+  });
+});
+
+describe("probeAcrossImages", () => {
+  const link = "/dev/serial/by-id/usb-Itead_Sonoff_Zigbee-if00-port0";
+  const images = ["one", "two", "three"];
+  type JobResult = Awaited<ReturnType<Parameters<typeof probeAcrossImages>[2]>>;
+  const failed = (error: string): JobResult => ({
+    status: "failed",
+    error,
+    log: [],
+  });
+
+  function runner(results: Record<string, JobResult>) {
+    const ran: string[] = [];
+    const run = (image: string) => {
+      ran.push(image);
+      return Promise.resolve(results[image] ?? failed("no result"));
+    };
+    return { ran, run };
+  }
+
+  it("stops after one image when the path cannot be mounted", async () => {
+    const message = `make cli opts(): making volume mountpoint for volume ${link}: mkdir ${link}: permission denied`;
+    const { ran, run } = runner({
+      one: failed(message),
+      two: failed(message),
+      three: failed(message),
+    });
+    assert.equal(await probeAcrossImages(images, link, run, () => {}), null);
+    assert.deepEqual(ran, ["one"]);
+  });
+
+  it("tries the next image when one fails for its own reason", async () => {
+    const { ran, run } = runner({
+      one: failed("exec: sh: not found"),
+      two: { status: "completed", log: ["L usb-1a86-if00-port0", "---"] },
+    });
+    const output = await probeAcrossImages(
+      images,
+      "/dev/serial/by-id",
+      run,
+      () => {},
+    );
+    assert.deepEqual(output?.links, ["usb-1a86-if00-port0"]);
+    assert.deepEqual(ran, ["one", "two"]);
+  });
+
+  it("answers absent from the first image when the path is missing", async () => {
+    const { ran, run } = runner({
+      one: failed(`statfs ${link}: no such file or directory`),
+    });
+    assert.deepEqual(await probeAcrossImages(images, link, run, () => {}), {
+      nodes: [],
+      gids: [],
+      groupFile: "",
+    });
+    assert.deepEqual(ran, ["one"]);
+  });
+
+  it("is unknown when every image fails for its own reason", async () => {
+    const { ran, run } = runner({});
+    assert.equal(await probeAcrossImages(images, link, run, () => {}), null);
+    assert.deepEqual(ran, images);
   });
 });
