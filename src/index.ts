@@ -3362,7 +3362,11 @@ export default (app: App) => {
           // keepalive is there for.
           const client = getClient();
           apiKeepalive = new ApiKeepalive({
-            open: () => client.getEvents({ filters: KEEPALIVE_EVENTS_FILTER }),
+            open: (signal) =>
+              client.getEvents({
+                filters: KEEPALIVE_EVENTS_FILTER,
+                abortSignal: signal,
+              }),
             now: () => Date.now(),
             // Unref'd: a pending reopen must never hold the process open.
             setTimer: (fn, delayMs) => setTimeout(fn, delayMs).unref(),

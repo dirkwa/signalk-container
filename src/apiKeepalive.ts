@@ -47,8 +47,12 @@ export interface KeepaliveStream {
 }
 
 export interface ApiKeepaliveDeps {
-  /** Open the events stream; resolves once the response headers arrived. */
-  open: () => Promise<KeepaliveStream>;
+  /**
+   * Open the events stream; resolves once the response headers arrived.
+   * `signal` aborts when the keepalive stops, so a request still waiting for
+   * its response does not outlive it.
+   */
+  open: (signal: AbortSignal) => Promise<KeepaliveStream>;
   now: () => number;
   setTimer: (fn: () => void, delayMs: number) => unknown;
   clearTimer: (handle: unknown) => void;
@@ -61,26 +65,28 @@ export interface ApiKeepaliveDeps {
  * is closed at once.
  */
 export class ApiKeepalive {
-  private running = false;
+  /**
+   * Set while running. Aborted by stop(): that cancels an open still in
+   * flight, and tells a result arriving later that it is stale.
+   */
+  private controller: AbortController | null = null;
   private stream: KeepaliveStream | null = null;
   private timer: unknown = null;
   private retryMs = KEEPALIVE_RETRY_INITIAL_MS;
-  /** Bumped by stop(), so an open still in flight knows it is stale. */
-  private generation = 0;
 
   constructor(private readonly deps: ApiKeepaliveDeps) {}
 
   start(): void {
-    if (this.running) return;
-    this.running = true;
+    if (this.controller) return;
+    this.controller = new AbortController();
     this.retryMs = KEEPALIVE_RETRY_INITIAL_MS;
-    this.open();
+    this.open(this.controller.signal);
   }
 
   stop(): void {
-    if (!this.running) return;
-    this.running = false;
-    this.generation += 1;
+    if (!this.controller) return;
+    this.controller.abort();
+    this.controller = null;
     if (this.timer !== null) {
       this.deps.clearTimer(this.timer);
       this.timer = null;
@@ -90,31 +96,30 @@ export class ApiKeepalive {
     stream?.destroy?.();
   }
 
-  private open(): void {
-    const generation = this.generation;
+  private open(signal: AbortSignal): void {
     // Through a promise, so an open that throws is retried like one that
     // rejects rather than escaping into the caller of start().
     Promise.resolve()
-      .then(() => this.deps.open())
+      .then(() => this.deps.open(signal))
       .then(
         (stream) => {
-          if (generation !== this.generation) {
+          if (signal.aborted) {
             stream.destroy?.();
             return;
           }
-          this.held(stream);
+          this.held(stream, signal);
         },
         (err: unknown) => {
-          if (generation !== this.generation) return;
+          if (signal.aborted) return;
           this.deps.debug(
             `[api-keepalive] opening the events stream failed: ${err instanceof Error ? err.message : String(err)}`,
           );
-          this.reopenLater();
+          this.reopenLater(signal);
         },
       );
   }
 
-  private held(stream: KeepaliveStream): void {
+  private held(stream: KeepaliveStream, signal: AbortSignal): void {
     this.stream = stream;
     const openedAt = this.deps.now();
     // A paused stream would stop reading once the buffer filled; the filter
@@ -130,20 +135,20 @@ export class ApiKeepalive {
         this.retryMs = KEEPALIVE_RETRY_INITIAL_MS;
       }
       this.deps.debug(`[api-keepalive] events stream ${reason}`);
-      this.reopenLater();
+      this.reopenLater(signal);
     };
     stream.once("end", () => onGone("ended"));
     stream.once("close", () => onGone("closed"));
     stream.once("error", (err) => onGone(`failed: ${err.message}`));
   }
 
-  private reopenLater(): void {
-    if (!this.running) return;
+  private reopenLater(signal: AbortSignal): void {
+    if (signal.aborted) return;
     const delay = this.retryMs;
     this.retryMs = Math.min(this.retryMs * 2, KEEPALIVE_RETRY_MAX_MS);
     this.timer = this.deps.setTimer(() => {
       this.timer = null;
-      if (this.running) this.open();
+      if (!signal.aborted) this.open(signal);
     }, delay);
   }
 }

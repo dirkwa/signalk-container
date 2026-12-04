@@ -50,6 +50,7 @@ export interface ContainerClient {
   /** The live event stream; `ApiKeepalive` holds one open on podman. */
   getEvents(opts?: {
     filters?: Record<string, string[]>;
+    abortSignal?: AbortSignal;
   }): Promise<NodeJS.ReadableStream>;
   /** docker-modem; typed `any` upstream. Used for followProgress + demuxStream. */
   modem: {

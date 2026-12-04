@@ -51,7 +51,11 @@ async function main(): Promise<number> {
   }
   const docker = new Docker({ socketPath: SOCKET });
   const keepalive = new ApiKeepalive({
-    open: () => docker.getEvents({ filters: KEEPALIVE_EVENTS_FILTER }),
+    open: (signal) =>
+      docker.getEvents({
+        filters: KEEPALIVE_EVENTS_FILTER,
+        abortSignal: signal,
+      }),
     now: () => Date.now(),
     setTimer: (fn, delayMs) => setTimeout(fn, delayMs),
     clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),

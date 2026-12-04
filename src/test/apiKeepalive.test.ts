@@ -32,19 +32,29 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
  * Deps whose `open` hands out the next scripted outcome: a stream (held until
- * the test ends it), an Error (rejected), or "throw" (thrown synchronously).
+ * the test ends it), an Error (rejected), "throw" (thrown synchronously), or
+ * "hang" (no response until the signal aborts it, as docker-modem rejects).
  */
-function harness(outcomes: Array<"stream" | Error | "throw">) {
+function harness(outcomes: Array<"stream" | Error | "throw" | "hang">) {
   let now = 1_000_000;
   const timers: FakeTimer[] = [];
   const streams: PassThrough[] = [];
+  const signals: AbortSignal[] = [];
   let opens = 0;
   const deps: ApiKeepaliveDeps = {
-    open: () => {
+    open: (signal) => {
       const outcome = outcomes[opens] ?? "stream";
       opens += 1;
+      signals.push(signal);
       if (outcome === "throw") throw new Error("not a function");
       if (outcome instanceof Error) return Promise.reject(outcome);
+      if (outcome === "hang") {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new Error("The operation was aborted")),
+          );
+        });
+      }
       const stream = new PassThrough();
       streams.push(stream);
       return Promise.resolve(stream);
@@ -64,6 +74,7 @@ function harness(outcomes: Array<"stream" | Error | "throw">) {
   return {
     keepalive: new ApiKeepalive(deps),
     streams,
+    signals,
     opens: () => opens,
     pending,
     advance: (ms: number) => {
@@ -172,6 +183,18 @@ describe("ApiKeepalive", () => {
     assert.equal(h.pending().length, 0);
   });
 
+  it("aborts an open still waiting for its response on stop()", async () => {
+    const h = harness(["hang"]);
+    h.keepalive.start();
+    await settle();
+    assert.equal(h.signals[0]?.aborted, false);
+    h.keepalive.stop();
+    await settle();
+    assert.equal(h.signals[0]?.aborted, true);
+    assert.equal(h.opens(), 1);
+    assert.equal(h.pending().length, 0);
+  });
+
   it("closes a stream that only opens after stop()", async () => {
     const h = harness(["stream"]);
     h.keepalive.start();
@@ -237,10 +260,13 @@ describe("the plugin's API keepalive", () => {
   it("holds an events stream on podman until the plugin stops", async () => {
     const { plugin, events } = await boot("podman");
     assert.equal(events.length, 1);
-    assert.deepEqual(events[0]?.opts, { filters: KEEPALIVE_EVENTS_FILTER });
+    const opts = events[0]?.opts as
+      { filters?: unknown; abortSignal?: AbortSignal } | undefined;
+    assert.deepEqual(opts?.filters, KEEPALIVE_EVENTS_FILTER);
     assert.equal(events[0]?.stream.destroyed, false);
     if (plugin.stop) await plugin.stop();
     assert.equal(events[0]?.stream.destroyed, true);
+    assert.equal(opts?.abortSignal?.aborted, true);
   });
 
   it("opens no stream on docker, whose daemon does not idle out", async () => {
