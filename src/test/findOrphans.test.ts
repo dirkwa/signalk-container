@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { findOrphans, type OrphanCheckInput } from "../orphans.js";
+import {
+  findOrphans,
+  isUninstalledOwner,
+  type OrphanCheckInput,
+} from "../orphans.js";
 
 function input(overrides: Partial<OrphanCheckInput> = {}): OrphanCheckInput {
   return {
@@ -52,5 +56,36 @@ describe("findOrphans", () => {
 
   it("only considers containers that are on the runtime", () => {
     assert.deepEqual(findOrphans(input({ present: ["mayara-server"] })), []);
+  });
+});
+
+describe("isUninstalledOwner", () => {
+  const installed = new Set(["mayara-server-signalk-plugin"]);
+  const noPackage = () => false;
+
+  it("is true for an owner neither listed nor installed as a package", () => {
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", installed, noPackage),
+      true,
+    );
+  });
+
+  it("is false for a listed plugin or an installed package", () => {
+    assert.equal(
+      isUninstalledOwner("mayara-server-signalk-plugin", installed, noPackage),
+      false,
+    );
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", installed, () => true),
+      false,
+    );
+  });
+
+  it("is false when the server gives no list or an empty one", () => {
+    assert.equal(isUninstalledOwner("signalk-wyoming", null, noPackage), false);
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", new Set(), noPackage),
+      false,
+    );
   });
 });

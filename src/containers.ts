@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import type Docker from "dockerode";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { canonicalRepo } from "./manifest/store.js";
 import {
   ContainerConfig,
   ContainerInfo,
@@ -4265,7 +4266,7 @@ function newestTagForRepo(
   let best: string | null = null;
   for (const repoTag of image.repoTags) {
     const split = splitRepoTag(repoTag);
-    if (!split || split.repo !== repo) continue;
+    if (!split || canonicalRepo(split.repo) !== repo) continue;
     if (best === null || compareTagsNewestFirst(split.tag, best) < 0) {
       best = split.tag;
     }
@@ -4278,10 +4279,9 @@ function newestTagForRepo(
  * running image-IDs, and how many prior versions to keep, return the
  * de-duplicated image-IDs to remove.
  *
- * `managed[].image` must already be in the same qualified form the local
- * `repoTags` use (the executor qualifies via `qualifyImage` at the
- * boundary), so a bare Docker Hub repo and its `docker.io/`-prefixed
- * local tag compare equal.
+ * Repos are matched by `canonicalRepo`, so a bare Docker Hub repo, its
+ * `docker.io/` and `docker.io/library/` spellings, and the local tags in
+ * any of them compare equal.
  *
  * Guarantees, by construction:
  *   - unrelated images are never returned (an image is only considered
@@ -4290,7 +4290,8 @@ function newestTagForRepo(
  *   - the running image is never returned (excluded by image-ID);
  *   - an image in use by any container (running OR stopped) is never
  *     returned (excluded by `inUseCount`);
- *   - the newest `keepImageVersions` superseded versions per repo survive;
+ *   - the newest `keepImageVersions` superseded versions per repo survive,
+ *     or as many as the repo's refs ask for in `keep`;
  *   - an image shared across managed repos survives if ANY repo retains
  *     it (reaping it for one would untag it from the others).
  */
@@ -4299,16 +4300,28 @@ export function selectImagesToReap(
   managed: ManagedImageRef[],
   keepImageVersions: number,
 ): string[] {
-  const keep = Math.max(0, keepImageVersions);
   const runningIds = new Set(
     managed.map((m) => m.runningImageId).filter((id): id is string => !!id),
   );
-  // A repo whose running image-ID we couldn't resolve (container missing,
-  // inspect failed) has no anchor to reap against — keep every version of
-  // it rather than risk removing the live one.
+  // A repo whose running image-ID we couldn't resolve (inspect failed) has
+  // no anchor to reap against — keep every version of it rather than risk
+  // removing the live one. A container that no longer exists runs nothing,
+  // so its repo is not in that position.
+  // Repos are compared in their canonical spelling: Docker reports a Docker
+  // Hub repo short, so two refs to one repo may be spelled differently.
   const unanchoredRepos = new Set(
-    managed.filter((m) => m.runningImageId === null).map((m) => m.image),
+    managed
+      .filter((m) => m.runningImageId === null && !m.containerGone)
+      .map((m) => canonicalRepo(m.image)),
   );
+  // Several refs can name one repo; the most generous keep wins.
+  const keepFor = (repo: string): number =>
+    Math.max(
+      0,
+      ...managed
+        .filter((m) => canonicalRepo(m.image) === repo)
+        .map((m) => m.keep ?? keepImageVersions),
+    );
   const toReap = new Set<string>();
   // An image tagged for more than one managed repo must survive if ANY
   // repo retains it — reaping it for one repo would untag it from the
@@ -4316,12 +4329,15 @@ export function selectImagesToReap(
   // subtract it from the reap set.
   const toKeep = new Set<string>();
 
-  for (const repo of new Set(managed.map((m) => m.image))) {
+  for (const repo of new Set(managed.map((m) => canonicalRepo(m.image)))) {
     const candidates = images.filter(
       (img) =>
         img.inUseCount === 0 &&
         !runningIds.has(img.id) &&
-        img.repoTags.some((rt) => splitRepoTag(rt)?.repo === repo),
+        img.repoTags.some((rt) => {
+          const tagged = splitRepoTag(rt)?.repo;
+          return tagged !== undefined && canonicalRepo(tagged) === repo;
+        }),
     );
 
     // An unanchored repo (running image unresolved) keeps every version.
@@ -4342,6 +4358,7 @@ export function selectImagesToReap(
       return b.created - a.created;
     });
 
+    const keep = keepFor(repo);
     ordered.slice(0, keep).forEach((img) => toKeep.add(img.id));
     ordered.slice(keep).forEach((img) => toReap.add(img.id));
   }
@@ -4447,10 +4464,29 @@ export interface PruneRunLogger {
  * list: the ref is kept with `runningImageId: null`, which
  * `selectImagesToReap` treats as unanchored and keeps every version of that
  * image — fail-safe.
+ *
+ * A container that no longer exists is marked `containerGone`. Its declared
+ * image anchors the repo like a running one, so it can start again offline,
+ * and the newest other versions are kept as for a running container. Once
+ * its recorded owner is uninstalled as well, nothing will start it again,
+ * and none are kept. Repos the container ran from before its current image
+ * are listed with `keep: 0`, anchored like the container itself.
  */
 export async function collectManagedImageRefs(
   runtime: ContainerRuntimeInfo,
-  manifests: ReadonlyArray<{ containers: Record<string, { image: string }> }>,
+  manifests: ReadonlyArray<{
+    /** The recorded owner is a plugin that is no longer installed. */
+    ownerUninstalled?: boolean;
+    containers: Record<
+      string,
+      {
+        image: string;
+        declaredTag?: string;
+        declaredDigest?: string | null;
+        retiredImages?: string[];
+      }
+    >;
+  }>,
   debug: (msg: string) => void,
   client: ContainerClient = getClient(),
 ): Promise<ManagedImageRef[]> {
@@ -4458,6 +4494,7 @@ export async function collectManagedImageRefs(
   for (const manifest of manifests) {
     for (const [containerName, entry] of Object.entries(manifest.containers)) {
       let runningImageId: string | null = null;
+      let containerGone = false;
       try {
         // Inspect the container directly — going through getImageDigest
         // would try an image-name lookup first, so a local image tagged
@@ -4465,14 +4502,47 @@ export async function collectManagedImageRefs(
         const info = await safeInspect(() =>
           client.getContainer(prefixedName(containerName)).inspect(),
         );
-        runningImageId = (info?.Image as string | undefined) ?? null;
+        if (info !== null) {
+          runningImageId = (info.Image as string | undefined) ?? null;
+        } else if (manifest.ownerUninstalled === true) {
+          containerGone = true;
+        } else {
+          // A gone container starts again from its declared image, so that
+          // image anchors the repo the way a running one does.
+          const declaredRef = entry.declaredDigest
+            ? `${entry.image}@${entry.declaredDigest}`
+            : entry.declaredTag
+              ? `${entry.image}:${entry.declaredTag}`
+              : null;
+          const declared = declaredRef
+            ? await safeInspect(() =>
+                client.getImage(qualifyImage(declaredRef, runtime)).inspect(),
+              )
+            : null;
+          runningImageId = (declared?.Id as string | undefined) ?? null;
+          containerGone = true;
+        }
       } catch (err) {
+        runningImageId = null;
+        containerGone = false;
         debug(
           `Image reaper: cannot read the running image of ${prefixedName(containerName)} ` +
             `(${describeError(err)}); keeping all versions of ${entry.image} this run`,
         );
       }
-      refs.push({ image: entry.image, runningImageId });
+      const gone = containerGone ? { containerGone } : {};
+      const abandoned = containerGone && manifest.ownerUninstalled === true;
+      refs.push({
+        image: entry.image,
+        runningImageId,
+        ...gone,
+        ...(abandoned ? { keep: 0 } : {}),
+      });
+      const current = canonicalRepo(entry.image);
+      for (const retired of entry.retiredImages ?? []) {
+        if (canonicalRepo(retired) === current) continue;
+        refs.push({ image: retired, runningImageId, ...gone, keep: 0 });
+      }
     }
   }
   return refs;

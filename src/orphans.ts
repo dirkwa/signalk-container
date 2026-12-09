@@ -38,18 +38,34 @@ export interface Orphan {
   owner: string;
 }
 
+/**
+ * Whether `owner`, a recorded plugin id, is no longer installed. No list,
+ * or an empty one, says nothing about what is installed, so then no owner
+ * counts as uninstalled: acting on it would flag every container.
+ */
+export function isUninstalledOwner(
+  owner: string,
+  installedPluginIds: Set<string> | null,
+  packageInstalled: (name: string) => boolean,
+): boolean {
+  if (!installedPluginIds || installedPluginIds.size === 0) return false;
+  return !installedPluginIds.has(owner) && !packageInstalled(owner);
+}
+
 export function findOrphans(input: OrphanCheckInput): Orphan[] {
-  // No list, or an empty one, says nothing about what is installed: acting
-  // on it would flag every container.
-  if (!input.installedPluginIds || input.installedPluginIds.size === 0) {
-    return [];
-  }
   const orphans: Orphan[] = [];
   for (const name of input.present) {
     const owner = input.owners.get(name);
     if (owner === undefined || input.claimed.has(name)) continue;
-    if (input.installedPluginIds.has(owner)) continue;
-    if (input.packageInstalled(owner)) continue;
+    if (
+      !isUninstalledOwner(
+        owner,
+        input.installedPluginIds,
+        input.packageInstalled,
+      )
+    ) {
+      continue;
+    }
     orphans.push({ name, owner });
   }
   return orphans;

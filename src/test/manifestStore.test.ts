@@ -538,4 +538,42 @@ describe("ManifestStore", () => {
     const ids = list.map((m) => m.pluginId).sort();
     assert.deepEqual(ids, ["@signalk/foo", "container:foo"]);
   });
+
+  it("remembers the repo a container moved away from, and forgets it on moving back", async () => {
+    const store = new ManifestStore(baseDir, () => {});
+    const at = (image: string, digest: string) => ({
+      ...commonParams(digest),
+      config: { image, tag: "9.0.0" },
+    });
+    await store.recordResolution(at("questdb/questdb", DIGEST_A));
+    await store.recordResolution(at("ghcr.io/fork/questdb", DIGEST_B));
+    let entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.deepEqual(entry?.retiredImages, ["questdb/questdb"]);
+
+    await store.recordResolution(at("questdb/questdb", DIGEST_A));
+    entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.deepEqual(entry?.retiredImages, ["ghcr.io/fork/questdb"]);
+  });
+
+  it("records no retired repos while the image stays the same", async () => {
+    const store = new ManifestStore(baseDir, () => {});
+    await store.recordResolution(commonParams(DIGEST_A));
+    await store.recordResolution(commonParams(DIGEST_B));
+    const entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.equal(entry?.retiredImages, undefined);
+  });
+
+  it("does not retire a repo that only changed its spelling", async () => {
+    const store = new ManifestStore(baseDir, () => {});
+    const at = (image: string, digest: string) => ({
+      ...commonParams(digest),
+      config: { image, tag: "2.0.22" },
+    });
+    await store.recordResolution(at("eclipse-mosquitto", DIGEST_A));
+    await store.recordResolution(
+      at("docker.io/library/eclipse-mosquitto", DIGEST_B),
+    );
+    const entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.equal(entry?.retiredImages, undefined);
+  });
 });
