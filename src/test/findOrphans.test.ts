@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   findOrphans,
   isUninstalledOwner,
+  markUninstalledOwners,
   type OrphanCheckInput,
 } from "../orphans.js";
 
@@ -87,5 +88,40 @@ describe("isUninstalledOwner", () => {
       isUninstalledOwner("signalk-wyoming", new Set(), noPackage),
       false,
     );
+  });
+});
+
+describe("markUninstalledOwners", () => {
+  const manifests = [
+    { pluginId: "signalk-wyoming" },
+    { pluginId: "mayara-server-signalk-plugin" },
+    { pluginId: "signalk-packaged" },
+    { pluginId: "container:grafana" },
+  ];
+  const installed = new Set(["mayara-server-signalk-plugin"]);
+  const packaged = (name: string) => name === "signalk-packaged";
+
+  it("flags only real owners that are neither loaded nor installed as a package", () => {
+    assert.deepEqual(
+      markUninstalledOwners(manifests, installed, packaged, "container:").map(
+        (m) => [m.pluginId, m.ownerUninstalled],
+      ),
+      [
+        ["signalk-wyoming", true],
+        ["mayara-server-signalk-plugin", false],
+        ["signalk-packaged", false],
+        ["container:grafana", false],
+      ],
+    );
+  });
+
+  it("flags nothing when the server cannot say what is installed", () => {
+    for (const list of [null, new Set<string>()]) {
+      assert.ok(
+        markUninstalledOwners(manifests, list, packaged, "container:").every(
+          (m) => !m.ownerUninstalled,
+        ),
+      );
+    }
   });
 });

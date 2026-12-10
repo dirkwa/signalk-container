@@ -300,8 +300,11 @@ export class ManifestStore {
         ? {
             ...ownEntry,
             history: mergeHistory(adopted.history, ownEntry.history),
+            // The synthetic record may have run from another repo; that
+            // repo is retired too unless it is the current one.
             retiredImages: [
               ...new Set([
+                adopted.image,
                 ...(adopted.retiredImages ?? []),
                 ...(ownEntry.retiredImages ?? []),
               ]),

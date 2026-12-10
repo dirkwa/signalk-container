@@ -1138,7 +1138,7 @@ Two distinct kinds of image clutter accumulate over a long-lived install, and th
 
 The same cleanup covers three cases where a managed container no longer runs its images:
 
-- **The container is gone**, e.g. removed while its plugin stays installed: the image it would start again from (its declared tag) is kept like a running one, plus the prior versions above, so it can come back offline.
+- **The container is gone**, e.g. removed while its plugin stays installed: the image it would start again from (its declared digest, or its tag when no digest is set) is kept like a running one, plus the prior versions above, so it can come back offline.
 - **The container is gone and its plugin is uninstalled**: nothing will start it again, so none of its images are kept.
 - **The container moved to another image repository**: the old repository is remembered in the manifest, and its images are removed once nothing runs from them. A change in spelling only, such as `eclipse-mosquitto` and `docker.io/library/eclipse-mosquitto`, is not a move.
 

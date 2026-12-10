@@ -576,4 +576,20 @@ describe("ManifestStore", () => {
     const entry = (await store.get("signalk-questdb"))?.containers["questdb"];
     assert.equal(entry?.retiredImages, undefined);
   });
+
+  it("keeps the repo of a synthetic record it takes over as retired", async () => {
+    const store = new ManifestStore(baseDir, () => {});
+    const record = (pluginId: string, image: string, digest: string) =>
+      store.recordResolution({
+        ...commonParams(digest, { pluginId }),
+        config: { image, tag: "9.0.0" },
+      });
+    await record("signalk-questdb", "questdb/questdb", DIGEST_A);
+    // An older signalk-container recorded the same container without an owner.
+    await record("container:questdb", "ghcr.io/fork/questdb", DIGEST_B);
+    await record("signalk-questdb", "questdb/questdb", DIGEST_A);
+
+    const entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.deepEqual(entry?.retiredImages, ["ghcr.io/fork/questdb"]);
+  });
 });

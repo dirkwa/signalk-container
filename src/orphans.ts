@@ -70,3 +70,26 @@ export function findOrphans(input: OrphanCheckInput): Orphan[] {
   }
   return orphans;
 }
+
+/**
+ * Each manifest flagged with whether its recorded owner is uninstalled, for
+ * the image reaper. A synthetic `container:<name>` record names no owner, so
+ * it is never flagged.
+ */
+export function markUninstalledOwners<M extends { pluginId: string }>(
+  manifests: readonly M[],
+  installedPluginIds: Set<string> | null,
+  packageInstalled: (name: string) => boolean,
+  syntheticPrefix: string,
+): Array<M & { ownerUninstalled: boolean }> {
+  return manifests.map((manifest) => ({
+    ...manifest,
+    ownerUninstalled:
+      !manifest.pluginId.startsWith(syntheticPrefix) &&
+      isUninstalledOwner(
+        manifest.pluginId,
+        installedPluginIds,
+        packageInstalled,
+      ),
+  }));
+}

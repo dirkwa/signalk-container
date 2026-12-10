@@ -141,7 +141,7 @@ import { DIGEST_RE, resolveImage } from "./manifest/resolver.js";
 import { ManifestStore, SYNTHETIC_PREFIX } from "./manifest/store.js";
 import {
   findOrphans,
-  isUninstalledOwner,
+  markUninstalledOwners,
   ORPHAN_CHECK_DELAY_MS,
 } from "./orphans.js";
 import { InternetState, type InternetStateApp } from "./internetState.js";
@@ -470,13 +470,12 @@ export default (app: App) => {
       typeof app.getPluginsList === "function"
         ? new Set((await app.getPluginsList()).map((plugin) => plugin.id))
         : null;
-    // A synthetic `container:<name>` record names no owner to look for.
-    const manifests = (await manifestStore.list()).map((manifest) => ({
-      ...manifest,
-      ownerUninstalled:
-        !manifest.pluginId.startsWith(SYNTHETIC_PREFIX) &&
-        isUninstalledOwner(manifest.pluginId, installed, packageInstalled),
-    }));
+    const manifests = markUninstalledOwners(
+      await manifestStore.list(),
+      installed,
+      packageInstalled,
+      SYNTHETIC_PREFIX,
+    );
     return collectManagedImageRefsFromManifests(runtime, manifests, (msg) =>
       app.debug(msg),
     );
