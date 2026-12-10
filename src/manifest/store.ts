@@ -12,6 +12,8 @@ import { atomicWriteJson } from "./atomicWrite.js";
 import { ConsumerManifestSchema } from "./schema.js";
 
 const MAX_HISTORY = 20;
+/** Repos a container ran from before, kept for the image reaper. */
+const MAX_RETIRED_IMAGES = 20;
 
 /**
  * Allowed pluginId shapes. Validated at `recordResolution` time so
@@ -62,6 +64,32 @@ function mergeHistory(a: HistoryEntry[], b: HistoryEntry[]): HistoryEntry[] {
     merged.push(entry);
   }
   return merged.slice(-MAX_HISTORY);
+}
+
+/**
+ * Retired repos, oldest first, each once at its latest position: a repo
+ * retired again counts as recently retired, so the cap drops the others.
+ */
+function latestRetired(images: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const latest: string[] = [];
+  for (let i = images.length - 1; i >= 0; i--) {
+    const repo = canonicalRepo(images[i]);
+    if (seen.has(repo)) continue;
+    seen.add(repo);
+    latest.unshift(images[i]);
+  }
+  return latest;
+}
+
+/**
+ * A Docker Hub repo in its shortest spelling, so `eclipse-mosquitto`,
+ * `docker.io/eclipse-mosquitto` and `docker.io/library/eclipse-mosquitto`
+ * compare equal: Docker reports the short form, podman the long one.
+ */
+export function canonicalRepo(image: string): string {
+  const name = image.replace(/^(?:index\.)?docker\.io\//, "");
+  return name.startsWith("library/") ? name.slice("library/".length) : name;
 }
 
 /**
@@ -288,6 +316,14 @@ export class ManifestStore {
         ? {
             ...ownEntry,
             history: mergeHistory(adopted.history, ownEntry.history),
+            // The synthetic record may have run from another repo; that
+            // repo is retired too unless it is the current one, as the
+            // latest retired.
+            retiredImages: [
+              ...(ownEntry.retiredImages ?? []),
+              ...(adopted.retiredImages ?? []),
+              adopted.image,
+            ],
           }
         : (ownEntry ?? adopted);
     const from = priorEntry?.resolvedDigest ?? null;
@@ -320,6 +356,19 @@ export class ManifestStore {
       while (history.length > MAX_HISTORY) history.shift();
     }
 
+    // A container that moved to another repo leaves the old repo's images
+    // behind, and the reaper only walks repos it is told about. Moving back
+    // makes a repo current again.
+    const current = canonicalRepo(params.config.image);
+    const retiredImages = latestRetired([
+      ...(priorEntry?.retiredImages ?? []),
+      ...(priorEntry && canonicalRepo(priorEntry.image) !== current
+        ? [priorEntry.image]
+        : []),
+    ])
+      .filter((image) => canonicalRepo(image) !== current)
+      .slice(-MAX_RETIRED_IMAGES);
+
     const entry: ContainerManifestEntry = {
       image: params.config.image,
       declaredTag: params.config.tag,
@@ -328,6 +377,7 @@ export class ManifestStore {
       resolvedAt: ts,
       updateChannel: channel,
       history,
+      ...(retiredImages.length > 0 ? { retiredImages } : {}),
     };
 
     const manifest: ConsumerManifest = {

@@ -263,4 +263,75 @@ describe("selectImagesToReap", () => {
     const images = [img("id-0.6.5", "0.6.5"), img("id-0.6.6", "0.6.6")];
     assert.deepEqual(reaped(images, [managed("id-0.6.6")], -3), ["id-0.6.5"]);
   });
+
+  it("keeps the newest versions of a repo whose container is gone, instead of all", () => {
+    const images = [
+      img("id-0.6.5", "0.6.5"),
+      img("id-0.6.6", "0.6.6"),
+      img("id-0.6.7", "0.6.7"),
+    ];
+    const gone: ManagedImageRef = {
+      image: REPO,
+      runningImageId: null,
+      containerGone: true,
+    };
+    assert.deepEqual(reaped(images, [gone], 1), ["id-0.6.5", "id-0.6.6"]);
+  });
+
+  it("reaps every unused version of a ref that asks to keep none", () => {
+    const images = [img("id-0.6.6", "0.6.6"), img("id-0.6.7", "0.6.7")];
+    const retired: ManagedImageRef = {
+      image: REPO,
+      runningImageId: "id-other-repo",
+      keep: 0,
+    };
+    assert.deepEqual(reaped(images, [retired], 1), ["id-0.6.6", "id-0.6.7"]);
+  });
+
+  it("gives a repo named by several refs the most generous keep", () => {
+    const images = [
+      img("id-0.6.5", "0.6.5"),
+      img("id-0.6.6", "0.6.6"),
+      img("id-0.6.7", "0.6.7"),
+    ];
+    const retired: ManagedImageRef = {
+      image: REPO,
+      runningImageId: "id-other-repo",
+      keep: 0,
+    };
+    // Another container still runs 0.6.7 from this repo.
+    assert.deepEqual(reaped(images, [retired, managed("id-0.6.7")], 1), [
+      "id-0.6.5",
+    ]);
+  });
+
+  it("keeps the declared image of a gone container even when a semver tag sorts first", () => {
+    const images = [
+      img("id-latest", "latest", { created: 200 }),
+      img("id-0.1.0", "0.1.0", { created: 100 }),
+    ];
+    const gone: ManagedImageRef = {
+      image: REPO,
+      runningImageId: "id-latest",
+      containerGone: true,
+    };
+    assert.deepEqual(reaped(images, [gone], 0), ["id-0.1.0"]);
+    assert.deepEqual(reaped(images, [gone], 1), []);
+  });
+
+  it("treats Docker Hub spellings of one repo as one repo", () => {
+    // Docker reports the short form; one container retired it, another runs it.
+    const short = "eclipse-mosquitto";
+    const images = [
+      img("id-2.0.21", "2.0.21", { repo: short }),
+      img("id-2.0.22", "2.0.22", { repo: short }),
+    ];
+    const retired: ManagedImageRef = {
+      image: short,
+      runningImageId: "id-x",
+      keep: 0,
+    };
+    const current = managed("id-2.0.22", "docker.io/library/eclipse-mosquitto");
+    assert.deepEqual(reaped(images, [retired, current], 1), []);
+  });
 });

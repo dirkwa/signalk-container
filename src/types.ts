@@ -906,15 +906,22 @@ export interface PruneResult {
 /**
  * A managed image repo and the image-ID the container is currently
  * running, fed to the reaper so it can keep the live version and only
- * remove superseded ones. `runningImageId` is null when the container
- * is missing or its image can't be resolved — the reaper then keeps
- * every version of that repo (it has no anchor to reap safely against).
+ * remove superseded ones. `runningImageId` is null when the container's
+ * image can't be resolved — the reaper then keeps every version of that
+ * repo (it has no anchor to reap safely against). A container that no
+ * longer exists is not that case: `runningImageId` is then the image it
+ * would start again from, or null when that is not in the store.
  */
 export interface ManagedImageRef {
   /** Registered image repo without a tag, e.g. "ghcr.io/dirkwa/foo". */
   image: string;
   /** Immutable image-ID of the running container, or null if unknown. */
   runningImageId: string | null;
+  /** The container no longer exists, so no image of the repo runs. */
+  containerGone?: boolean;
+  /** Prior versions to keep for this repo, in place of the configured
+   *  count: 0 for a repo no container will start again. */
+  keep?: number;
 }
 
 /**
@@ -2201,6 +2208,9 @@ export interface ContainerManifestEntry {
   updateChannel: string;
   /** Chronological resolution history, oldest first. */
   history: HistoryEntry[];
+  /** Repos the container ran from before its current `image`, so their
+   *  images can be reclaimed once nothing runs from them. */
+  retiredImages?: string[];
 }
 
 /** Per-plugin image-pinning manifest persisted on disk. */

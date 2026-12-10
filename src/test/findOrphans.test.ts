@@ -1,6 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { findOrphans, type OrphanCheckInput } from "../orphans.js";
+import {
+  findOrphans,
+  isUninstalledOwner,
+  markUninstalledOwners,
+  type OrphanCheckInput,
+} from "../orphans.js";
 
 function input(overrides: Partial<OrphanCheckInput> = {}): OrphanCheckInput {
   return {
@@ -52,5 +57,71 @@ describe("findOrphans", () => {
 
   it("only considers containers that are on the runtime", () => {
     assert.deepEqual(findOrphans(input({ present: ["mayara-server"] })), []);
+  });
+});
+
+describe("isUninstalledOwner", () => {
+  const installed = new Set(["mayara-server-signalk-plugin"]);
+  const noPackage = () => false;
+
+  it("is true for an owner neither listed nor installed as a package", () => {
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", installed, noPackage),
+      true,
+    );
+  });
+
+  it("is false for a listed plugin or an installed package", () => {
+    assert.equal(
+      isUninstalledOwner("mayara-server-signalk-plugin", installed, noPackage),
+      false,
+    );
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", installed, () => true),
+      false,
+    );
+  });
+
+  it("is false when the server gives no list or an empty one", () => {
+    assert.equal(isUninstalledOwner("signalk-wyoming", null, noPackage), false);
+    assert.equal(
+      isUninstalledOwner("signalk-wyoming", new Set(), noPackage),
+      false,
+    );
+  });
+});
+
+describe("markUninstalledOwners", () => {
+  const manifests = [
+    { pluginId: "signalk-wyoming" },
+    { pluginId: "mayara-server-signalk-plugin" },
+    { pluginId: "signalk-packaged" },
+    { pluginId: "container:grafana" },
+  ];
+  const installed = new Set(["mayara-server-signalk-plugin"]);
+  const packaged = (name: string) => name === "signalk-packaged";
+
+  it("flags only real owners that are neither loaded nor installed as a package", () => {
+    assert.deepEqual(
+      markUninstalledOwners(manifests, installed, packaged, "container:").map(
+        (m) => [m.pluginId, m.ownerUninstalled],
+      ),
+      [
+        ["signalk-wyoming", true],
+        ["mayara-server-signalk-plugin", false],
+        ["signalk-packaged", false],
+        ["container:grafana", false],
+      ],
+    );
+  });
+
+  it("flags nothing when the server cannot say what is installed", () => {
+    for (const list of [null, new Set<string>()]) {
+      assert.ok(
+        markUninstalledOwners(manifests, list, packaged, "container:").every(
+          (m) => !m.ownerUninstalled,
+        ),
+      );
+    }
   });
 });

@@ -45,6 +45,7 @@ export const ContainerManifestEntrySchema = Type.Object({
   resolvedAt: Type.String({ format: "date-time" }),
   updateChannel: Type.String(),
   history: Type.Array(HistoryEntrySchema),
+  retiredImages: Type.Optional(Type.Array(Type.String())),
 });
 
 export const ConsumerManifestSchema = Type.Object({

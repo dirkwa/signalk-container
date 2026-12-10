@@ -139,7 +139,11 @@ import { registerUpdateRoutes } from "./updates/routes.js";
 import { planUpdateApply } from "./updates/applyPlan.js";
 import { DIGEST_RE, resolveImage } from "./manifest/resolver.js";
 import { ManifestStore, SYNTHETIC_PREFIX } from "./manifest/store.js";
-import { findOrphans, ORPHAN_CHECK_DELAY_MS } from "./orphans.js";
+import {
+  findOrphans,
+  markUninstalledOwners,
+  ORPHAN_CHECK_DELAY_MS,
+} from "./orphans.js";
 import { InternetState, type InternetStateApp } from "./internetState.js";
 import {
   CPU_PRIORITIES,
@@ -462,10 +466,18 @@ export default (app: App) => {
     runtime: ContainerRuntimeInfo,
   ): Promise<ManagedImageRef[]> {
     if (!manifestStore) return [];
-    return collectManagedImageRefsFromManifests(
-      runtime,
+    const installed =
+      typeof app.getPluginsList === "function"
+        ? new Set((await app.getPluginsList()).map((plugin) => plugin.id))
+        : null;
+    const manifests = markUninstalledOwners(
       await manifestStore.list(),
-      (msg) => app.debug(msg),
+      installed,
+      packageInstalled,
+      SYNTHETIC_PREFIX,
+    );
+    return collectManagedImageRefsFromManifests(runtime, manifests, (msg) =>
+      app.debug(msg),
     );
   }
 
@@ -1010,6 +1022,16 @@ export default (app: App) => {
     }
   }
 
+  /** Whether an npm package of this name is installed in the server's config
+   *  dir; covers a consumer that records its package name, not its plugin id. */
+  function packageInstalled(pkg: string): boolean {
+    const configPath = app.config?.configPath;
+    return (
+      configPath !== undefined &&
+      existsSync(path.join(configPath, "node_modules", pkg, "package.json"))
+    );
+  }
+
   /**
    * Stop the managed containers whose recorded owner is no longer installed
    * and flag them for the user to remove. See `src/orphans.ts`.
@@ -1028,15 +1050,12 @@ export default (app: App) => {
       }
     }
     const containers = await listContainers(runtime);
-    const configPath = app.config?.configPath;
     const orphans = findOrphans({
       owners,
       present: containers.map((c) => c.unprefixedName),
       installedPluginIds: installed,
       claimed: new Set(lastConfigs.keys()),
-      packageInstalled: (pkg) =>
-        configPath !== undefined &&
-        existsSync(path.join(configPath, "node_modules", pkg, "package.json")),
+      packageInstalled,
     });
     for (const { name, owner } of orphans) {
       // Each stop below awaits, and a consumer may claim its container in

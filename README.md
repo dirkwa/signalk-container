@@ -1136,12 +1136,18 @@ Two distinct kinds of image clutter accumulate over a long-lived install, and th
 - **Dangling (`<none>`) images** — left behind when a floating tag like `latest` is re-pulled to a new digest. The old image loses its tag and becomes `<none>:<none>`. These are reclaimed by the standard prune (and by the **Prune Dangling Images** button).
 - **Superseded tagged versions** — when a managed container's image is bumped to a new version (e.g. `…/foo:0.6.7` replaces `:0.6.6`), the prior version stays fully tagged and unreferenced. The **Keep N prior managed-image versions** setting (`keepImageVersions`, default `1`) removes these, keeping the running version plus this many prior ones for rollback. Set it to `0` to keep only the running version.
 
-The version cleanup is deliberately conservative. It only ever removes superseded versions of images belonging to **containers this plugin manages**, and never:
+The same cleanup covers three cases where a managed container no longer runs its images:
+
+- **The container is gone**, e.g. removed while its plugin stays installed: the image it would start again from (its declared digest, or its tag when no digest is set) is kept like a running one, plus the prior versions above, so it can come back offline.
+- **The container is gone and its plugin is uninstalled**: nothing will start it again, so none of its images are kept.
+- **The container moved to another image repository**: the old repository is remembered in the manifest, and its images are removed once nothing runs from them. A change in spelling only, such as `eclipse-mosquitto` and `docker.io/library/eclipse-mosquitto`, is not a move.
+
+The version cleanup is deliberately conservative. It only ever removes images belonging to **containers this plugin manages**, and never:
 
 - images you pulled yourself or that other tools manage (a hand-run questdb, grafana, etc.);
 - the image the container is currently running;
 - any image in use by a container, running **or stopped**;
-- any version of a managed image whose running container can't currently be resolved (it keeps everything for that image rather than risk removing the live one).
+- any version of a managed image whose container's image can't currently be read (it keeps everything for that image rather than risk removing the live one).
 
 Because it shares the prune schedule, setting **Auto-prune images** to `off` disables both the dangling prune and the version cleanup. Each run logs how many images it removed and how much space it reclaimed (visible at the plugin's debug log level).
 
