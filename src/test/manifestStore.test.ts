@@ -592,4 +592,35 @@ describe("ManifestStore", () => {
     const entry = (await store.get("signalk-questdb"))?.containers["questdb"];
     assert.deepEqual(entry?.retiredImages, ["ghcr.io/fork/questdb"]);
   });
+
+  it("keeps a taken-over repo and a re-retired one when the list is full", async () => {
+    const store = new ManifestStore(baseDir, () => {});
+    const record = (pluginId: string, image: string, digest: string) =>
+      store.recordResolution({
+        ...commonParams(digest, { pluginId }),
+        config: { image, tag: "9.0.0" },
+      });
+    const digests = [DIGEST_A, DIGEST_B];
+    // Twenty moves fill the retired list: repo-0 … repo-19.
+    for (let i = 0; i <= 20; i++) {
+      await record("signalk-questdb", `ghcr.io/old/repo-${i}`, digests[i % 2]);
+    }
+    await record("signalk-questdb", "questdb/questdb", DIGEST_A);
+    let entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.equal(entry?.retiredImages?.length, 20);
+    assert.equal(entry?.retiredImages?.at(-1), "ghcr.io/old/repo-20");
+
+    await record("container:questdb", "ghcr.io/fork/questdb", DIGEST_B);
+    await record("signalk-questdb", "questdb/questdb", DIGEST_A);
+    entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.equal(entry?.retiredImages?.length, 20);
+    assert.equal(entry?.retiredImages?.at(-1), "ghcr.io/fork/questdb");
+
+    // Running repo-3 again and leaving it makes it the latest retired.
+    await record("signalk-questdb", "ghcr.io/old/repo-3", DIGEST_B);
+    await record("signalk-questdb", "questdb/questdb", DIGEST_A);
+    entry = (await store.get("signalk-questdb"))?.containers["questdb"];
+    assert.equal(entry?.retiredImages?.at(-1), "ghcr.io/old/repo-3");
+    assert.ok(entry?.retiredImages?.includes("ghcr.io/fork/questdb"));
+  });
 });
