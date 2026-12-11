@@ -5517,6 +5517,49 @@ export async function resolveSignalkNetworks(
   return userDefined;
 }
 
+/**
+ * Whether the SignalK process shares the runtime's host network, so a port
+ * a host-network container listens on is on SignalK's own loopback. For a
+ * SignalK container: true on the host network, false on a network of its
+ * own, null when its own container cannot be found or inspected — unlike
+ * `resolveSignalkNetworks`, an unknown answer stays apart from a host one.
+ * Bare-metal SignalK shares it only on Linux with a runtime that runs on
+ * the host itself: elsewhere the runtime runs in a VM, and rootless
+ * Docker's host network is RootlessKit's namespace, not the host's, so a
+ * Docker whose rootless reading is unknown gives an unknown answer too.
+ */
+export async function signalkSharesHostNetwork(
+  runtime: ContainerRuntimeInfo,
+  debug: (msg: string) => void = () => {},
+  client: ContainerClient = getClient(),
+): Promise<boolean | null> {
+  if (!isContainerized()) {
+    if (process.platform !== "linux") return false;
+    if (runtime.runtime !== "docker") return true;
+    return typeof runtime.isRootless === "boolean" ? !runtime.isRootless : null;
+  }
+  const selfId = await findSelfContainerId(runtime, debug, client);
+  if (!selfId) return null;
+  const info = await safeInspect(() => client.getContainer(selfId).inspect());
+  if (info === null) return null;
+  return info.HostConfig?.NetworkMode?.trim() === "host";
+}
+
+/**
+ * The state of the managed container `name` when it is on the host network;
+ * null when it is missing or on another network.
+ */
+export async function hostNetworkState(
+  name: string,
+  client: ContainerClient = getClient(),
+): Promise<ContainerState | null> {
+  const info = await safeInspect(() =>
+    client.getContainer(prefixedName(name)).inspect(),
+  );
+  if (info?.HostConfig?.NetworkMode?.trim() !== "host") return null;
+  return coarseStateFrom(info.State ?? {});
+}
+
 export async function waitForReady(
   url: string,
   timeoutMs: number = 30000,

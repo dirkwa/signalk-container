@@ -767,6 +767,13 @@ deployed, so constructing the address yourself is unsafe.
 Pair it with `signalkAccessiblePorts` in your `ContainerConfig`: declare the
 ports SignalK needs to reach, then ask the resolver where to connect.
 
+A running container on the host network (`networkMode: "host"`) needs no
+declaration: the resolver answers `127.0.0.1:<port>` for any of its ports when
+SignalK shares that network — bare-metal on Linux with a runtime on the host
+itself, or a SignalK container on the host network — and `null` otherwise,
+including bare-metal SignalK under rootless Docker and when SignalK cannot
+tell.
+
 ### `ensureNetwork(name): Promise<void>`
 
 Creates a user-defined network if it does not exist. Idempotent — calling it

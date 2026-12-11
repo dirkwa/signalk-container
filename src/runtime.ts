@@ -23,11 +23,23 @@ import {
  * - container env var (some setups)
  */
 export function isContainerized(): boolean {
+  if (containerizedOverride !== null) return containerizedOverride;
   return (
     existsSync("/.dockerenv") ||
     existsSync("/run/.containerenv") ||
     process.env.container !== undefined
   );
+}
+
+let containerizedOverride: boolean | null = null;
+
+/**
+ * Test-only override for `isContainerized`, whose real answer depends on
+ * where the suite runs (a devcontainer, or firejail's `container` variable).
+ * Pass `null` to restore the real one.
+ */
+export function _setContainerizedForTesting(value: boolean | null): void {
+  containerizedOverride = value;
 }
 
 /**

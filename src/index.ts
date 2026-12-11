@@ -102,6 +102,8 @@ import {
   resolveHostTimezone,
   resolveSignalkDataSource,
   resolveSignalkNetworks,
+  hostNetworkState,
+  signalkSharesHostNetwork,
   safeInvokeContainerLog,
   safeInvokeDeviceIssue,
   safeInvokeUnhealthy,
@@ -696,6 +698,39 @@ export default (app: App) => {
   // `string[]` = resolved successfully.
   let cachedSignalkNetworks: string[] | null | undefined = undefined;
   let pendingNetworks: Promise<string[] | null> | null = null;
+  // Whether SignalK shares the host's network (see signalkSharesHostNetwork).
+  // A known answer is kept for the run; an unknown one is asked again on the
+  // next call.
+  let cachedSharesHostNetwork: boolean | null | undefined = undefined;
+
+  /**
+   * Where the SignalK process reaches `port` of a container on the host
+   * network: the host's loopback, when SignalK shares the host's network.
+   * From a SignalK container on a network of its own that loopback is out of
+   * reach, and when SignalK cannot tell which it is there is no address to
+   * trust either.
+   */
+  async function hostNetworkAddress(
+    runtime: ContainerRuntimeInfo,
+    name: string,
+    port: number,
+  ): Promise<string | null> {
+    let shares = cachedSharesHostNetwork;
+    if (shares == null) {
+      const generation = startGeneration;
+      shares = await signalkSharesHostNetwork(runtime, app.debug);
+      // An answer for a run that has since stopped is not this run's.
+      if (generation === startGeneration) cachedSharesHostNetwork = shares;
+    }
+    if (shares) return `127.0.0.1:${port}`;
+    app.debug(
+      `resolveContainerAddress(${name}, ${port}): the container is on the host network, ` +
+        (shares === false
+          ? "which SignalK does not share"
+          : "and SignalK could not tell whether it shares that network"),
+    );
+    return null;
+  }
   async function ensureCachedSignalkNetworks(): Promise<string[] | null> {
     if (cachedSignalkNetworks !== undefined) return cachedSignalkNetworks;
     if (pendingNetworks) return pendingNetworks;
@@ -912,10 +947,12 @@ export default (app: App) => {
    * release any process-local port reservations that were backed by a
    * loopback (`127.0.0.1:PORT`) address.
    *
-   * Called by api.stop(), api.remove(), and plugin.stop() to ensure that
+   * Called by api.stop() and api.remove() to ensure that
    * resolveContainerAddress() never returns a stale endpoint after a
    * container has been taken down, and that the next bare-metal
-   * ensureRunning() call re-probes for an available host port.
+   * ensureRunning() call re-probes for an available host port, and by
+   * ensureRunning() once a container is on the host network, where
+   * addresses an earlier signalkAccessiblePorts start left no longer apply.
    */
   function evictContainerAddresses(name: string): void {
     for (const key of portAddressMap.keys()) {
@@ -1371,6 +1408,10 @@ export default (app: App) => {
       // actual binding (issue #27).
       const requestedSignalkPorts: number[] =
         config.signalkAccessiblePorts ?? [];
+      // signalkAccessiblePorts discards a requested networkMode below.
+      const hostNetworkRequested =
+        requestedSignalkPorts.length === 0 &&
+        config.networkMode?.trim() === "host";
 
       if (config.signalkAccessiblePorts?.length) {
         // Destructure to strip the three fields we take ownership of so they
@@ -1847,6 +1888,26 @@ export default (app: App) => {
         degradation.clear("ownerUninstalled", name);
       }
 
+      // Addresses an earlier signalkAccessiblePorts start left would answer
+      // resolveContainerAddress() before the host-network check does. They
+      // go once the container is on the host network, and not while a
+      // recreate deferred by a wedged container keeps serving on them. When
+      // the live state cannot be read they go too: an address that may be
+      // obsolete is worse than none.
+      if (hostNetworkRequested) {
+        let onHostNetwork = true;
+        try {
+          onHostNetwork = (await hostNetworkState(name)) !== null;
+        } catch (err) {
+          app.debug(
+            `ensureRunning(${name}): host-network check failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+        if (onHostNetwork) evictContainerAddresses(name);
+      }
+
       // Commit port-address mappings only after the container has been
       // successfully started.  Populating portAddressMap before this
       // point would leave stale entries if ensureRunning() throws.
@@ -2221,6 +2282,21 @@ export default (app: App) => {
           `resolveContainerAddress(${containerName}, ${containerPort}): ` +
             `port was declared in signalkAccessiblePorts but the address is not yet available — ` +
             `call ensureRunning() before resolveContainerAddress().`,
+        );
+      }
+      try {
+        if ((await hostNetworkState(containerName)) === "running") {
+          return await hostNetworkAddress(
+            runtimeInfo,
+            containerName,
+            containerPort,
+          );
+        }
+      } catch (err) {
+        app.debug(
+          `resolveContainerAddress(${containerName}, ${containerPort}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
         );
       }
       return null;
@@ -3067,6 +3143,8 @@ export default (app: App) => {
       // prior one, so an earlier run's in-flight detection would pass every
       // guard and overwrite this run's runtimeInfo and prune scheduler.
       startGeneration += 1;
+      // This run may detect another runtime, whose host network differs.
+      cachedSharesHostNetwork = undefined;
       surfacedDetectStatus = null;
       if (detectRetryTimer) {
         clearTimeout(detectRetryTimer);
@@ -3577,6 +3655,7 @@ export default (app: App) => {
       pendingConfigRootSource = null;
       cachedSignalkNetworks = undefined;
       pendingNetworks = null;
+      cachedSharesHostNetwork = undefined;
       portAddressMap.clear();
       registeredPorts.clear();
       // Invalidates any re-probe already past its clearTimeout window.
