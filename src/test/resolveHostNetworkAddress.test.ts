@@ -168,6 +168,8 @@ async function bootPlugin(
     }),
   );
   _setDetectRuntimeForTesting(() => Promise.resolve(runtime));
+  // FULL_NAME carries the default namespace, which start() reads from here.
+  delete process.env.SIGNALK_CONTAINER_NAMESPACE;
   const dataDir = mkdtempSync(join(tmpdir(), "skc-host-network-"));
   const noop = () => {};
   const plugin = containerManagerPlugin({
@@ -199,6 +201,7 @@ async function bootPlugin(
 }
 
 const savedContainerId = process.env.SIGNALK_CONTAINER_ID;
+const savedNamespace = process.env.SIGNALK_CONTAINER_NAMESPACE;
 
 /** Makes this process look like the Signal K container `SELF_ID`. */
 function runAsSignalkContainer(): void {
@@ -218,6 +221,11 @@ function occupy(port: number): Promise<Server> {
 afterEach(() => {
   if (savedContainerId === undefined) delete process.env.SIGNALK_CONTAINER_ID;
   else process.env.SIGNALK_CONTAINER_ID = savedContainerId;
+  if (savedNamespace === undefined) {
+    delete process.env.SIGNALK_CONTAINER_NAMESPACE;
+  } else {
+    process.env.SIGNALK_CONTAINER_NAMESPACE = savedNamespace;
+  }
   _setContainerizedForTesting(null);
   _setClientForTesting(null);
   _setDetectRuntimeForTesting(null);
