@@ -73,6 +73,8 @@ interface Live {
   exists?: boolean;
   running?: boolean;
   refuseStop?: boolean;
+  /** The network the next created container starts on, as a recreate does. */
+  modeOnStart?: string;
   /** The container exits as soon as it starts. */
   exitOnStart?: boolean;
   /** Fails the n-th inspect after each start of the container. */
@@ -108,6 +110,7 @@ function managed(live: Live): MockContainerBehaviour {
           );
     },
     start: () => {
+      if (live.modeOnStart !== undefined) live.mode = live.modeOnStart;
       live.exists = true;
       live.running = live.exitOnStart !== true;
       started = true;
@@ -346,7 +349,7 @@ describe("resolveContainerAddress — a container on the host network", () => {
         });
         const published = await api.resolveContainerAddress(NAME, API_PORT);
         assert.notEqual(published, LOOPBACK);
-        live.mode = "host";
+        live.modeOnStart = "host";
         await api.ensureRunning(NAME, HOST_NETWORKED);
         assert.equal(
           await api.resolveContainerAddress(NAME, API_PORT),
@@ -375,7 +378,7 @@ describe("resolveContainerAddress — a container on the host network", () => {
           await api.resolveContainerAddress(NAME, API_PORT),
           LOOPBACK,
         );
-        live.mode = "host";
+        live.modeOnStart = "host";
         // ensureRunning's check of the switched container's network fails,
         // and the old address goes anyway.
         live.failInspectAfterStart = NETWORK_CHECK_INSPECT;
@@ -408,7 +411,7 @@ describe("resolveContainerAddress — a container on the host network", () => {
           await api.resolveContainerAddress(NAME, API_PORT),
           LOOPBACK,
         );
-        live.mode = "host";
+        live.modeOnStart = "host";
         live.exitOnStart = true;
         await api.ensureRunning(NAME, HOST_NETWORKED);
         assert.equal(await api.resolveContainerAddress(NAME, API_PORT), null);
