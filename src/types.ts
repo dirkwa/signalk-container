@@ -1487,14 +1487,20 @@ export interface ContainerManagerApi {
   /**
    * Returns the `host:port` string to reach `containerPort` on a managed
    * container from the SignalK process. Call after `ensureRunning()` with
-   * `signalkAccessiblePorts` set.
+   * `signalkAccessiblePorts` set, or with `networkMode: "host"`.
    *
    * - bare-metal  → `'127.0.0.1:8091'`  (actual allocated host port)
    * - containerized, user-defined network → `'sk-rtsp-to-fmp4:8090'`
    * - containerized, default bridge fallback → `'127.0.0.1:8090'`
+   * - running container on the host network → `'127.0.0.1:8090'` (the port
+   *   as given) when SignalK shares that network: bare-metal on Linux with a
+   *   runtime on the host itself (not rootless Docker, whose host network is
+   *   RootlessKit's), or a SignalK container on the host network
    *
-   * Returns `null` if the runtime is not available or the port was never
-   * declared in `signalkAccessiblePorts`.
+   * Returns `null` if the runtime is not available, if the port was never
+   * declared in `signalkAccessiblePorts` and the container is not running on
+   * the host network, or if it is but SignalK does not share that network or
+   * cannot tell whether it does.
    *
    * @throws if the port was declared via `signalkAccessiblePorts` but
    *   `ensureRunning()` has not yet been called — this indicates a plugin
